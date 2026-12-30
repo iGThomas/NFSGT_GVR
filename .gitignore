@@ -1,0 +1,10 @@
+# build output and release files
+build/
+dist/
+*.obj
+*.exp
+*.lib
+*.res
+*.pdb
+*.ilk
+*.log
