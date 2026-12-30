@@ -450,8 +450,134 @@ static void topmost_follows_focus(void)
     state = front;
 }
 
+void overlay_lineup(void* dev, int bbW, int bbH);       // GtOverlay.cpp: names on the menus' line-up
+void overlay_new_device(void);
+static bool g_isShell;                                    // UniverShell2.exe
+
+// Borderless menus: a black window just under the game window, over the whole screen. Between the race
+// and the menus the menus' window is hidden or not yet resized for a few seconds; without this the
+// desktop showed there (player feedback 2026-12-30). Own thread, so it paints while the menus load.
+// It never takes the focus and has no taskbar button. Hidden while a race window is open: alt-tab
+// from a paused race otherwise left it in front of the race (owner, 2026-12-30). Checked every
+// 250 ms on its own thread, because the menus may not draw while the race runs.
+static HWND g_backdrop;
+static RECT g_backdropMon;
+static BOOL CALLBACK backdrop_race_window(HWND w, LPARAM found)
+{
+    static DWORD pids[16]; static bool race[16]; static int n;
+    if (!IsWindowVisible(w)) return TRUE;
+    DWORD pid = 0; GetWindowThreadProcessId(w, &pid);
+    if (!pid || pid == GetCurrentProcessId()) return TRUE;
+    int k = 0;
+    while (k < 16 && pids[k] != pid) ++k;
+    if (k == 16) {                                         // not seen yet: look at its program name once
+        k = n++ % 16; pids[k] = pid; race[k] = false;
+        HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+        if (h) {
+            char path[MAX_PATH]; DWORD len = MAX_PATH;
+            if (QueryFullProcessImageNameA(h, 0, path, &len)) {
+                const char* b = strrchr(path, '\\');
+                race[k] = _stricmp(b ? b + 1 : path, "NFSHP2.exe") == 0;
+            }
+            CloseHandle(h);
+        }
+    }
+    if (race[k]) { *(bool*)found = true; return FALSE; }
+    return TRUE;
+}
+static LRESULT CALLBACK backdrop_proc(HWND w, UINT m, WPARAM wp, LPARAM lp)
+{
+    if (m == WM_MOUSEACTIVATE) return MA_NOACTIVATE;
+    if (m == WM_TIMER) {
+        static int shown = 1;
+        bool raceUp = false;
+        EnumWindows(backdrop_race_window, (LPARAM)&raceUp);
+        if (raceUp) {
+            if (shown) { ShowWindow(w, SW_HIDE); shown = 0; shim_log("display: black backdrop hidden (race window open)"); }
+        } else {
+            const RECT& r = g_backdropMon;
+            SetWindowPos(w, g_gameWnd, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            if (!shown) { shown = 1; shim_log("display: black backdrop shown (no race window)"); }
+        }
+        return 0;
+    }
+    return DefWindowProcA(w, m, wp, lp);
+}
+static DWORD WINAPI backdrop_thread(LPVOID)
+{
+    RECT mon = g_backdropMon;
+    WNDCLASSA wc = { 0 };
+    wc.lpfnWndProc = backdrop_proc; wc.hInstance = GetModuleHandleA(NULL);
+    wc.hbrBackground = (HBRUSH)GetStockObject(BLACK_BRUSH); wc.lpszClassName = "NfsgtBackdrop";
+    wc.hCursor = LoadCursor(NULL, IDC_ARROW);
+    RegisterClassA(&wc);
+    HWND w = CreateWindowExA(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, "NfsgtBackdrop", "", WS_POPUP,
+                             mon.left, mon.top, mon.right - mon.left, mon.bottom - mon.top, NULL, NULL, wc.hInstance, NULL);
+    if (!w) { shim_log("display: black backdrop not created (%lu)", GetLastError()); return 0; }
+    g_backdrop = w;
+    SetWindowPos(w, g_gameWnd, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    SetTimer(w, 1, 250, NULL);
+    shim_log("display: black backdrop under the menus");
+    MSG msg;
+    while (GetMessageA(&msg, NULL, 0, 0) > 0) DispatchMessageA(&msg);
+    return 0;
+}
+static void backdrop_follow(const RECT& mon)
+{
+    static bool started;
+    g_backdropMon = mon;                                   // the timer places it (or hides it)
+    if (!started) {
+        started = true;
+        HANDLE t = CreateThread(NULL, 0, backdrop_thread, NULL, 0, NULL);
+        if (t) CloseHandle(t);
+    }
+}
+
+// The mouse pointer hides after [Display] HidePointer seconds without moving over the game window
+// (window and borderless; full screen hides it already) and comes back when the mouse moves.
+static int g_hidePointerMs = 3000;            // 0 = always visible
+static bool g_pointerHidden;
+// Alt-tab (or any other window in front): the pointer back at once. The race pauses and may stop
+// drawing frames in the background, so this cannot wait for the next frame (owner, 2026-12-30).
+static WNDPROC g_pointerProc;
+static LRESULT CALLBACK pointer_wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
+{
+    if (((m == WM_ACTIVATEAPP && !w) || (m == WM_ACTIVATE && LOWORD(w) == WA_INACTIVE)) && g_pointerHidden) {
+        g_pointerHidden = false;
+        int guard = 0; while (ShowCursor(TRUE) < 0 && ++guard < 50) {}
+    }
+    return CallWindowProcA(g_pointerProc, h, m, w, l);
+}
+static void pointer_window(HWND w)
+{
+    if (!g_hidePointerMs || g_display == DM_FULLSCREEN || g_pointerProc || !w) return;
+    g_pointerProc = (WNDPROC)SetWindowLongPtrA(w, GWLP_WNDPROC, (LONG_PTR)pointer_wndproc);
+}
+
+static void pointer_tick(void)
+{
+    if (!g_hidePointerMs || g_display == DM_FULLSCREEN || !g_gameWnd) return;
+    static POINT last; static DWORD movedAt; static bool said;
+    bool& hidden = g_pointerHidden;
+    POINT pt; GetCursorPos(&pt);
+    DWORD now = GetTickCount();
+    if (pt.x != last.x || pt.y != last.y || !movedAt) { last = pt; movedAt = now; }
+    HWND under = WindowFromPoint(pt);
+    HWND root = under ? GetAncestor(under, GA_ROOT) : NULL;
+    bool over = (root == g_gameWnd || (root && root == g_backdrop)) && GetForegroundWindow() == g_gameWnd;
+    bool hide = over && now - movedAt >= (DWORD)g_hidePointerMs;
+    if (hide == hidden) return;
+    hidden = hide;
+    if (hide) { int guard = 0; while (ShowCursor(FALSE) >= 0 && ++guard < 50) {} }
+    else      { int guard = 0; while (ShowCursor(TRUE) < 0 && ++guard < 50) {} }
+    if (!said) { said = true; shim_log("display: mouse pointer hidden after %d s without moving (%s)", g_hidePointerMs / 1000,
+                                GetWindowThreadProcessId(g_gameWnd, NULL) == GetCurrentThreadId() ? "window thread" : "NOT the window thread - may have no effect"); }
+}
+
 static HRESULT __stdcall present_hook(void* dev, const RECT* src, const RECT* dst, HWND wnd, const void* dirty)
 {
+    pointer_tick();
+    if (g_isShell) overlay_lineup(dev, g_bbW, g_bbH);
     count_frame();
     race_to_front();
     topmost_follows_focus();
@@ -463,7 +589,7 @@ static HRESULT __stdcall present_hook(void* dev, const RECT* src, const RECT* ds
     if (g_display != DM_BORDERLESS || !g_gameWnd || dst) return g_present(dev, src, dst, wnd, dirty);
     static int frame;
     RECT mon;
-    if (frame++ % 30 == 0) cover_monitor(g_gameWnd, &mon);
+    if (frame++ % 30 == 0) { cover_monitor(g_gameWnd, &mon); if (g_isShell) backdrop_follow(mon); }
     RECT c; GetClientRect(g_gameWnd, &c);
     int cw = c.right, ch = c.bottom;
     if (cw <= 0 || ch <= 0) return g_present(dev, src, dst, wnd, dirty);
@@ -796,6 +922,7 @@ static HRESULT __stdcall create_device_hook(void* self, UINT adapter, DWORD type
     g_d3d = self; g_d3dAdapter = adapter; g_d3dType = type;    // for the antialiasing check (also on Reset)
     apply_display(pp);
     log_present_params("CreateDevice", adapter, type, behavior, pp);
+    overlay_new_device();
     HRESULT hr = g_createDevice(self, adapter, type, focus, behavior, pp, device);
     shim_log("d3d8: CreateDevice -> 0x%08lx", hr);
     if (hr != 0 && to_32bit(pp)) {
@@ -811,6 +938,7 @@ static HRESULT __stdcall create_device_hook(void* self, UINT adapter, DWORD type
         input_menu_window(g_gameWnd);
         void net_race_window(HWND w);                    // GtNet.cpp: [Debug] SecondRace
         if (g_isRace) net_race_window(g_gameWnd);
+        pointer_window(g_gameWnd);                       // the pointer back as soon as the game is not in front
         RECT mon;
         if (g_display == DM_BORDERLESS && g_gameWnd) cover_monitor(g_gameWnd, &mon);
     }
@@ -917,6 +1045,31 @@ static bool bytes_are(DWORD va, const char* hex)
     return true;
 }
 
+// The end-race results panel (<STATS>.NetStats): the race sets its x to a fixed 118 layout units when
+// the results first show (NFSHP2 0x4E4005 mov [edx+8], 76h; 0x4E3FFD the same into a local), which
+// undid the HUD rule's shift - the leaderboard sat left of the middle on a wide screen (player report
+// and owner screenshot 2026-12-30). The constant becomes 118 + E. Same-size, original bytes checked.
+static void results_panel_centre(int extra)
+{
+    static bool done;
+    if (done || extra <= 0) return;
+    done = true;
+    const DWORD at[2] = { 0x4E4005, 0x4E3FFD };
+    const char* orig[2] = { "c7420876000000", "c744244c76000000" };
+    const int imm[2] = { 3, 4 };                              // offset of the imm32 in each instruction
+    int patched = 0;
+    for (int k = 0; k < 2; ++k) {
+        if (!bytes_are(at[k], orig[k])) continue;
+        DWORD* p = (DWORD*)(at[k] + imm[k]); DWORD old;
+        if (!VirtualProtect(p, 4, PAGE_EXECUTE_READWRITE, &old)) continue;
+        *p = 118 + extra;
+        VirtualProtect(p, 4, old, &old);
+        ++patched;
+    }
+    FlushInstructionCache(GetCurrentProcess(), (void*)0x4E3FFD, 16);
+    shim_log("widescreen: results panel at x %d (was 118)%s", 118 + extra, patched == 2 ? "" : " - NOT patched, other bytes");
+}
+
 static void engine_diagnostics(const char* logDir, const char* exeName)
 {
     const BYTE* host = (const BYTE*)GetModuleHandleA(NULL);
@@ -991,6 +1144,7 @@ static void __cdecl feview_hook(int layout, int screen)
     if (*lw == 800 && lh > 0 && sh > 0 && sw * 3 > sh * 4 + 8) {
         *lw = (int)((double)sw * lh / sh + 0.5);
         shim_log("widescreen: HUD layout %dx%d (was 800x%d)", *lw, lh, lh);
+        results_panel_centre((*lw - 800) / 2);
     }
     g_feView(layout, screen);
     float* xs = (float*)0x6C59F0; float* ys = (float*)0x6C59F4; float* xinv = (float*)0x6C59F8;
@@ -1003,13 +1157,17 @@ static void __cdecl feview_hook(int layout, int screen)
 // relative to the parent. A parent clips its children to its box. With the layout E units wider at
 // each side (feview_hook):
 //   - a full-width container (x 0, w 800, not a picture) widens by 2E: "wide";
-//   - a child of a wide element moves: left of the middle 0, right of it +2E, across it +E;
-//     parked boxes (x >= 800) stay;
+//   - a child of a wide element that touches the outer fifth moves to that edge: left (x < 160,
+//     wholly left of the middle) 0, right (x + w > 640, wholly right of it) +2E; everything else
+//     keeps its place in the middle 4:3 picture, +E. Parked boxes (x >= 800) stay.
+//     (Until 2026-12-30 every element left / right of the middle went to the edge: groups in the
+//     middle came apart - "5th        Place", the rating stars, the countdown lights; player report.)
 //   - children of other elements are relative to them and stay.
 static const DWORD kGuiLoad = 0x58DE10;
+static bool g_hudLog;                    // [Debug] HudLayout = true
 typedef int (__fastcall* guiload_t)(BYTE* el, void* edx, BYTE* section);
 static guiload_t g_guiLoad;
-struct GuiEl { BYTE* el; signed char picture, wide; };   // wide: -1 unknown
+struct GuiEl { BYTE* el; signed char picture, wide; char name[40]; };   // wide: -1 unknown
 static GuiEl g_els[4096]; static int g_elNext;
 
 static GuiEl* gui_el(BYTE* el, bool add)
@@ -1017,7 +1175,7 @@ static GuiEl* gui_el(BYTE* el, bool add)
     for (int i = 0; i < 4096; ++i) if (g_els[i].el == el) return &g_els[i];
     if (!add) return NULL;
     GuiEl* e = &g_els[g_elNext]; g_elNext = (g_elNext + 1) % 4096;
-    e->el = el; e->picture = 0; e->wide = -1;
+    e->el = el; e->picture = 0; e->wide = -1; e->name[0] = 0;
     return e;
 }
 
@@ -1041,6 +1199,7 @@ static int __fastcall guiload_hook(BYTE* el, void* edx, BYTE* section)
     GuiEl* e = gui_el(el, true);
     e->wide = -1;
     e->picture = cls && (strstr(cls, "Image") || strstr(cls, "Art"));
+    lstrcpynA(e->name, name, sizeof e->name);
     int r = g_guiLoad(el, edx, section);
     if (!g_bbH) return r;
     int extra = (int)((g_bbW * 600.0 / g_bbH - 800.0) / 2.0 + 0.5);   // layout units at each side
@@ -1050,11 +1209,14 @@ static int __fastcall guiload_hook(BYTE* el, void* edx, BYTE* section)
     bool wide = gui_wide(el);
     int x = box[2], w = box[3], move = 0;
     if (!wide && parent && gui_wide(parent) && x < 800 && x + w > 0)
-        move = x + w <= 400 ? 0 : x >= 400 ? 2 * extra : extra;
+        move = (x + w <= 400 && x < 160) ? 0 : (x >= 400 && x + w > 640) ? 2 * extra : extra;
     box[2] += move;
     if (wide) box[3] += 2 * extra;
     static int lines;
-    if ((move || wide) && lines++ < 80) shim_log("widescreen: HUD %s%s %+d", name, wide ? " wider" : "", move);
+    if (g_hudLog && lines++ < 600) {                     // [Debug] HudLayout: every element with its box
+        GuiEl* pe = parent ? gui_el(parent, false) : NULL;
+        shim_log("widescreen: HUD %s in %s box x %d y %d w %d h %d%s %+d", name, pe ? pe->name : "-", x, box[1], w, box[4], wide ? " wider" : "", move);
+    } else if ((move || wide) && lines++ < 80) shim_log("widescreen: HUD %s%s %+d", name, wide ? " wider" : "", move);
     return r;
 }
 
@@ -1134,6 +1296,35 @@ static void pause_menu_labels(void)
         }
         free(d);
     }
+}
+
+// The rear-view mirror: Cars\RearView.ini [texture] is a 128x128, 16-bit picture redrawn every third
+// frame ([rendering] rate) - blurry on today's screens (player feedback 2026-12-30).
+// [Graphics] Mirror = sharp (default: 512x512, 32-bit, every frame) | arcade (the disc's values).
+// 512 stays below the depth buffer of the smallest window (800x600), which the mirror shares.
+// The original file is kept as RearView.ini.oem the first time. Runs before the race reads it.
+static void mirror_quality(const char* ini)
+{
+    char v[16] = "sharp";
+    GetPrivateProfileStringA("Graphics", "Mirror", "sharp", v, sizeof v, ini);
+    bool sharp = _stricmp(v, "arcade") != 0;
+    char path[MAX_PATH], oem[MAX_PATH];
+    _snprintf(path, sizeof path, "%s\\Games\\HP2\\NFSHP2\\Cars\\RearView.ini", g_root); path[MAX_PATH - 1] = 0;
+    if (GetFileAttributesA(path) == INVALID_FILE_ATTRIBUTES) return;
+    _snprintf(oem, sizeof oem, "%s.oem", path); oem[MAX_PATH - 1] = 0;
+    CopyFileA(path, oem, TRUE);                            // keeps the first original
+    const char* w = sharp ? "512" : "128";
+    const char* bpp = sharp ? "32" : "16";
+    const char* rate = sharp ? "1" : "3";
+    char have[16];
+    GetPrivateProfileStringA("texture", "width", "", have, sizeof have, path);
+    if (strcmp(have, w) == 0) return;                      // already set
+    WritePrivateProfileStringA("texture", "width", w, path);
+    WritePrivateProfileStringA("texture", "height", w, path);
+    WritePrivateProfileStringA("texture", "bpp", bpp, path);
+    WritePrivateProfileStringA("rendering", "rate", rate, path);
+    shim_log("race: rear-view mirror %s (%sx%s, %s-bit, redrawn every %s frame)", sharp ? "sharp" : "arcade", w, w, bpp,
+             sharp ? "" : "3rd");
 }
 
 static void widescreen_attach(void)
@@ -1296,6 +1487,7 @@ static void attach(HMODULE self)
     char dm[16] = "";
     GetPrivateProfileStringA("Display", "Mode", g_cabinet ? "fullscreen" : "borderless", dm, sizeof dm, ini);
     g_screen = GetPrivateProfileIntA("Display", "Screen", 1, ini);
+    { int hp = GetPrivateProfileIntA("Display", "HidePointer", 3, ini); g_hidePointerMs = hp < 0 ? 0 : hp * 1000; }
     if (g_screen < 1) g_screen = 1;
     g_display = _stricmp(dm, "fullscreen") == 0 ? DM_FULLSCREEN : _stricmp(dm, "borderless") == 0 ? DM_BORDERLESS : DM_WINDOW;
     g_census = g_log[0] && setting_on(ini, "Debug", "Census");
@@ -1311,6 +1503,7 @@ static void attach(HMODULE self)
     char wsv[16] = "";                                // default on: no change on a 4:3 screen
     GetPrivateProfileStringA("Display", "Widescreen", "on", wsv, sizeof wsv, ini);
     g_widescreen = _stricmp(wsv, "off") != 0 && _stricmp(wsv, "false") != 0 && strcmp(wsv, "0") != 0;
+    { char hl[8] = ""; GetPrivateProfileStringA("Debug", "HudLayout", "", hl, sizeof hl, ini); g_hudLog = _stricmp(hl, "true") == 0; }
     if (_strnicmp(b, "UniverShell", 11) == 0) {      // the menus at [Display] Resolution too
         DWORD w, h;
         resolve_resolution(ini, &w, &h, false);
@@ -1338,6 +1531,7 @@ static void attach(HMODULE self)
         patch_resolution(ini, rc);                       // [Display] Resolution
         widescreen_attach();                             // [Display] Widescreen: wider 3D view
         pause_menu_labels();                             // "Quit to Windows" -> "Back to Menu" ...
+        mirror_quality(ini);                             // [Graphics] Mirror
         void net_attach(const char* ini);               // GtNet.cpp: [Debug] Net / SecondRace
         net_attach(ini);
     }
@@ -1345,7 +1539,10 @@ static void attach(HMODULE self)
     shim_log("d3d8: device fix %s, display %s", g_d3dCreate ? "on" : "unavailable (no d3d8 import)",
              g_display == DM_FULLSCREEN ? "fullscreen" : g_display == DM_BORDERLESS ? "borderless" : "window");
     void lobby_attach(const char* ini, bool isShell);    // GtLobby.cpp: [Multiplayer] Mode
-    lobby_attach(ini, _strnicmp(b, "UniverShell", 11) == 0);
+    g_isShell = _strnicmp(b, "UniverShell", 11) == 0;
+    lobby_attach(ini, g_isShell);
+    void overlay_attach(const char* ini);                // GtOverlay.cpp: [Multiplayer] LineupNames
+    overlay_attach(ini);
     void sound_attach(const char* ini);                  // GtSound.cpp: [Sound] Background
     sound_attach(ini);
     {   // display scaling: the launcher passes HighDpiAware down (NfsgtLaunch setup_dpi); log what Windows gave us
@@ -1364,7 +1561,15 @@ BOOL WINAPI DllMain(HINSTANCE h, DWORD reason, LPVOID)
 {
     if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(h);
+        // Pinned: the shim's own threads (pad, pause keys, backdrop, quit watcher, lobby, online) must
+        // never run after the host frees the DLL - that crashes the program while it closes
+        // (the event log then names "<dll>_unloaded", 2026-12-30).
+        HMODULE self = NULL;
+        GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN, (LPCSTR)&DllMain, &self);
         attach(h);
+    } else if (reason == DLL_PROCESS_DETACH) {
+        void rumble_stop(void);                 // GtRumble.cpp: the pad motors off at the end
+        rumble_stop();
     }
     return TRUE;
 }

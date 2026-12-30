@@ -29,7 +29,7 @@ $GameScript = $PSCommandPath
 $Game = @{
     Product     = "NFSGT_GVR"
     Edition     = "1.1"
-    Version     = "2026-12-30-nfsgt-0.6"   # 0.6: [Multiplayer] Mode=online, PlayerName, Room, Relay in the template. 0.5: [Multiplayer] Mode=off|lan in the template. 0.4: [Sound] Background and [Display] DpiAware in the template. 0.3: pad, menu and wheel settings in the template. 0.2: high scores kept, README and controls in the install. 0.1: first installer (setup kit 1)
+    Version     = "2026-12-30-nfsgt-0.8"   # 0.8 (release 0.1.1): [Controller] start=share (car reset), Rumble=0 + RumbleCrash, RumbleRoad, RumbleFade in the template. 0.7: [Multiplayer] Asked (first-start online question), [Display] HidePointer, [Graphics] Mirror, LineupNames in the template. 0.6: [Multiplayer] Mode=online, PlayerName, Room, Relay in the template. 0.5: [Multiplayer] Mode=off|lan in the template. 0.4: [Sound] Background and [Display] DpiAware in the template. 0.3: pad, menu and wheel settings in the template. 0.2: high scores kept, README and controls in the install. 0.1: first installer (setup kit 1)
     Name        = "NFS GT"
     Title       = "NFS GT (GlobalVR arcade)"
     FolderLeaf  = "NFSGT_GVR"

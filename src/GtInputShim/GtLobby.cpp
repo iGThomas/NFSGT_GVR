@@ -67,11 +67,11 @@ enum { PKT_LEN = 426, OFF_MAC = 0x10, OFF_PRODUCT = 0x2E, OFF_IP_LEN = 0x40, OFF
 
 // cabinets heard lately: id, state, time (for the race's player numbers)
 static CRITICAL_SECTION g_cs;
-static struct Peer { char id[13]; int state; DWORD at; char name[NAME_LEN + 1]; } g_peer[8];
+static struct Peer { char id[13]; int state; DWORD at; char name[NAME_LEN + 1]; int number; } g_peer[8];   // number: its own cabinet number (0x19A)
 static bool  g_autoJoin;   // [Debug] AutoJoin
 static DWORD g_raceAt;     // when our last linked race started
 
-static void heard(const char* id, int state, const char* name)
+static void heard(const char* id, int state, const char* name, int number)
 {
     EnterCriticalSection(&g_cs);
     DWORD now = GetTickCount();
@@ -84,9 +84,14 @@ static void heard(const char* id, int state, const char* name)
     if (i >= 0) {
         bool fresh = !g_peer[i].id[0] || strncmp(g_peer[i].id, id, 12) != 0;
         memcpy(g_peer[i].id, id, 12); g_peer[i].id[12] = 0;
-        g_peer[i].state = state; g_peer[i].at = now;
+        bool self = strncmp(id, g_selfId, 12) == 0;
+        if (!fresh && (g_peer[i].state != state || g_peer[i].number != number))   // when the line-up shows, for the name overlay
+            shim_log("lobby: %s state %d -> %d, cabinet number %d", self ? "this cabinet" : g_peer[i].id, g_peer[i].state, state, number);
+        g_peer[i].state = state; g_peer[i].at = now; g_peer[i].number = number;
+        char clean[NAME_LEN + 1] = "";                                  // a name from the internet: printable letters only
+        if (name) { int k = 0; for (const char* c = name; *c && k < NAME_LEN; ++c) if (*c >= 32 && *c < 127) clean[k++] = *c; clean[k] = 0; name = clean; }
         if (name && strcmp(name, g_peer[i].name)) { lstrcpynA(g_peer[i].name, name, sizeof g_peer[i].name); fresh = true; }
-        if (fresh && strncmp(id, g_selfId, 12) != 0)
+        if (fresh && !self)
             shim_log("lobby: another cabinet %s (id %s%s%s)", g_online ? "online" : "on the network", g_peer[i].id,
                      g_peer[i].name[0] ? ", " : "", g_peer[i].name);
     }
@@ -215,7 +220,7 @@ static int WINAPI h_recvfrom(SOCKET s, char* b, int n, int f, sockaddr* from, in
         char id[13]; memcpy(id, m + OFF_MAC, 12); id[12] = 0;
         char name[NAME_LEN + 1] = "";
         if (r >= PKT_LEN + TRAILER && memcmp(m + PKT_LEN, "GTN1", 4) == 0) { memcpy(name, m + PKT_LEN + 4, NAME_LEN); name[NAME_LEN] = 0; }
-        heard(id, *(int*)(m + OFF_NETSTATE), name);
+        heard(id, *(int*)(m + OFF_NETSTATE), name, *(int*)(m + OFF_NUMBER));
         r = PKT_LEN;
     }
     if (r > 0) memcpy(b, m, r < n ? r : n);
@@ -322,6 +327,44 @@ bool lobby_auto_start()
             (g_peer[i].state == 4 || g_peer[i].state == 5)) waiting = true;
     LeaveCriticalSection(&g_cs);
     return waiting && (now / 300) % 6 == 0;                      // 0.3 s press every 1.8 s
+}
+
+// The line-up for the name overlay (GtOverlay.cpp): the cabinets heard in the last 3 s that are in the
+// session (state 4 / 5), each with its own cabinet number and name ("Player<number>" when it has none).
+// Returns how many; this cabinet is one of them when the menus are on the line-up.
+int lobby_lineup(int* numbers, char (*names)[NAME_LEN + 1], int max, bool* selfIn)
+{
+    int n = 0; *selfIn = false;
+    if (!g_on) return 0;
+    DWORD now = GetTickCount();
+    EnterCriticalSection(&g_cs);
+    for (int i = 0; i < 8 && n < max; ++i) {
+        const Peer& p = g_peer[i];
+        // state 5 = ready: the line-up screen (state 4 = still choosing a car, colour and gearbox)
+        if (!p.id[0] || now - p.at > 3000 || p.state != 5 || p.number < 1 || p.number > 8) continue;
+        if (strncmp(p.id, g_selfId, 12) == 0) *selfIn = true;
+        numbers[n] = p.number;
+        if (p.name[0]) lstrcpynA(names[n], p.name, NAME_LEN + 1); else _snprintf(names[n], NAME_LEN + 1, "Player%d", p.number);
+        names[n][NAME_LEN] = 0; ++n;
+    }
+    LeaveCriticalSection(&g_cs);
+    for (int i = 1; i < n; ++i)                           // by cabinet number: the line-up's row order
+        for (int j = i; j > 0 && numbers[j] < numbers[j - 1]; --j) {
+            int t = numbers[j]; numbers[j] = numbers[j - 1]; numbers[j - 1] = t;
+            char tn[NAME_LEN + 1]; memcpy(tn, names[j], sizeof tn); memcpy(names[j], names[j - 1], sizeof tn); memcpy(names[j - 1], tn, sizeof tn);
+        }
+    return n;
+}
+
+// This cabinet's own number as it last went out (0 = not heard yet).
+int lobby_self_number(void)
+{
+    int n = 0;
+    if (!g_on) return 0;
+    EnterCriticalSection(&g_cs);
+    for (int i = 0; i < 8; ++i) if (g_peer[i].id[0] && strncmp(g_peer[i].id, g_selfId, 12) == 0) n = g_peer[i].number;
+    LeaveCriticalSection(&g_cs);
+    return n;
 }
 
 bool lobby_race_command(const char* cmd, char* out, size_t n)

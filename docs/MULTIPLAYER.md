@@ -4,11 +4,14 @@ Race other players on the same network or over the internet. The game uses its o
 
 ## Set it up
 
+The first start asks once whether to play online. Yes turns on `online`, No keeps it `off`. Change it any time in the settings below.
+
 Every player sets these under `[Multiplayer]` in `nfsgt_settings.ini`:
 
 | Setting | Default | What it does |
 |---|---|---|
 | `Mode` | `off` | `lan` races PCs on your network. `online` races players over the internet. `off` means single races only. |
+| `Asked` | empty | The first-start question was answered. Empty it to be asked again. |
 | `PlayerName` | empty | Your name in the race, up to 20 letters. Empty shows Player1, Player2 and so on. |
 | `Room` | empty | Online only. Empty is the public lobby. A name such as `fridaynight` makes a private lobby: give your friends the same name. |
 | `Relay` | `arcade.furioussteel.net:22600` | Online only. The server that connects the players. You can run your own and put its address here. |

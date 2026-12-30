@@ -75,8 +75,13 @@ static FARPROC oem(const char* name)
 }
 
 // ------------------------------------------------------------------ the button map
+// Race START: the arcade build's manual CAR RESET (one per press; refused with another car close by or
+// after the finish), also "continue" on timed screens. Not on Options: Options opens the pause menu
+// (Esc), and START with it either reset the car or did nothing (RE 2026-12-30, NFSHP2 0x5268CE: in
+// arcade mode the race takes reset from START bit 4 and skips its keyboard R binding). So START =
+// Share / Back and the R key. Player report 2026-12-30: "car reset is missing".
 static const struct { const char* name; int bit; const char* race; const char* front; } ACTIONS[] = {
-    { "start",     4,  "options",  "options cross" },
+    { "start",     4,  "share",    "options cross" },   // race: START = car reset (below)
     { "music",     8,  "dright",   "triangle" },
     { "lookback",  9,  "l1",       "l1" },
     { "horn",      10, "circle",   "circle" },
@@ -138,8 +143,33 @@ static void pause_keys(unsigned btn)
     bool front = our_window_in_front();
     for (int i = 0; i < 4; ++i) {
         bool want = front && g_pauseMap[i] && (btn & g_pauseMap[i]);
-        if (want != g_pauseHeld[i]) { press_key(PAUSE_KEYS[i].vk, want); g_pauseHeld[i] = want; }
+        if (want != g_pauseHeld[i]) {
+            press_key(PAUSE_KEYS[i].vk, want); g_pauseHeld[i] = want;
+            static int said;
+            if (want && said++ < 12) shim_log("input: pad -> pause menu key %s", PAUSE_KEYS[i].name);
+        }
     }
+}
+
+// The pause menu keys run on their own timer: while paused the race may stop calling Update, and
+// then the D-pad never reached the menu (owner, PS4 pad, 2026-12-30: pause opened, up / down did not).
+static bool pad_now(PadState* p);
+static DWORD WINAPI pause_thread(LPVOID)
+{
+    for (;;) {
+        Sleep(10);
+        PadState p;
+        pad_now(&p);
+        pause_keys(p.btn);
+    }
+}
+static void start_pause_thread(void)
+{
+    static bool started;
+    if (started) return;
+    started = true;
+    HANDLE t = CreateThread(NULL, 0, pause_thread, NULL, 0, NULL);
+    if (t) CloseHandle(t);
 }
 
 static void load_map(const char* ini)
@@ -251,9 +281,13 @@ static bool our_window_in_front(void)
 //   a press turns it one notch (MenuStep) at once; held longer it keeps turning (MenuSpeed per
 //   second) up to full lock, so the ring scrolls; released it stays, but at most MenuRest (64),
 //   so nothing keeps scrolling. A confirm (START, or gas) centres it for the next screen.
+//   A press while it already rests at MenuRest the same way turns it to full lock for MenuScroll ms:
+//   the ring scrolls by one car / colour (measured 2026-12-30: 60..330 ms at full lock = exactly one;
+//   64 = the last visible car). Before, the cars past the edge needed a held D-pad (owner report).
 // A deflected stick or real wheel always wins. [Frontend] MenuStep = 32, MenuRest = 64,
-// MenuSpeed = 250.
-static int    g_mStep = 32, g_mRest = 64, g_mSpeed = 250;
+// MenuSpeed = 250, MenuScroll = 120.
+static int    g_mStep = 32, g_mRest = 64, g_mSpeed = 250, g_mScroll = 120;
+static DWORD  g_menuPulseEnd;                    // full lock until then (a one-car scroll)
 static double g_menuAngle;                       // -127..127
 static int    g_menuDir;                         // the direction held (-1, 0, 1)
 static DWORD  g_menuPressT, g_menuT;
@@ -263,10 +297,12 @@ static void load_menu_wheel(const char* ini)
     g_mStep  = GetPrivateProfileIntA("Frontend", "MenuStep", 32, ini);
     g_mRest  = GetPrivateProfileIntA("Frontend", "MenuRest", 64, ini);
     g_mSpeed = GetPrivateProfileIntA("Frontend", "MenuSpeed", 250, ini);
+    g_mScroll = GetPrivateProfileIntA("Frontend", "MenuScroll", 120, ini);
+    if (g_mScroll < 30 || g_mScroll > 300) g_mScroll = 120;
     if (g_mStep < 1 || g_mStep > 127) g_mStep = 32;
     if (g_mRest < g_mStep || g_mRest > 127) g_mRest = 64;
     if (g_mSpeed < 10 || g_mSpeed > 5000) g_mSpeed = 250;
-    shim_log("input: menu wheel step %d, rest at most %d, speed %d per second", g_mStep, g_mRest, g_mSpeed);
+    shim_log("input: menu wheel step %d, rest at most %d, speed %d per second, edge press scrolls %d ms", g_mStep, g_mRest, g_mSpeed, g_mScroll);
 }
 
 // dir: -1 / 0 / 1 from keys and D-pad; confirm: a START or gas press this frame. Returns the
@@ -276,10 +312,15 @@ static int menu_wheel(int dir, bool confirm)
     DWORD now = GetTickCount(), dt = now - g_menuT;
     g_menuT = now;
     if (dt > 100) dt = 100;
-    if (confirm) g_menuAngle = 0;
-    if (dir && dir != g_menuDir) {                       // a new press: one notch at once
-        g_menuAngle += dir * g_mStep;
+    if (confirm) { g_menuAngle = 0; g_menuPulseEnd = 0; }
+    if (dir && dir != g_menuDir) {                       // a new press
         g_menuPressT = now;
+        if (dir * g_menuAngle >= g_mRest - 0.5)          // already at the edge: scroll one
+            g_menuPulseEnd = now + g_mScroll;
+        else {                                           // one notch at once, at most to the edge
+            g_menuAngle += dir * g_mStep;
+            if (dir * g_menuAngle > g_mRest) g_menuAngle = dir * g_mRest;
+        }
     } else if (dir && now - g_menuPressT > 300) {        // held: keep turning
         g_menuAngle += dir * (double)g_mSpeed * dt / 1000.0;
     }
@@ -290,6 +331,8 @@ static int menu_wheel(int dir, bool confirm)
         if (g_menuAngle < -g_mRest) g_menuAngle = -g_mRest;
     }
     g_menuDir = dir;
+    if (g_menuPulseEnd && (int)(now - g_menuPulseEnd) < 0) return g_menuAngle < 0 ? -127 : 127;
+    g_menuPulseEnd = 0;
     int a = (int)(g_menuAngle < 0 ? g_menuAngle - 0.5 : g_menuAngle + 0.5);
     return a == 0 && !dir ? 0x7FFF : a;
 }
@@ -316,7 +359,7 @@ static unsigned read_keyboard(PadState* p)
 // The race's keys (Controllers\defaults.ini, "keyboard") come back through the buffer: Left / Right
 // steer (eased in: full lock after about 0.15 s, centre faster), Up / Down gas / brake (numpad
 // 4 / 6 / 8 / 2 too), Space e-brake, A / Z shift up / down, C view, B look back, H horn, M music,
-// Enter start. A deflected stick or wheel wins over the keys.
+// R car reset (START). A deflected stick or wheel wins over the keys.
 static int   g_kbRaceSteer;
 static DWORD g_kbRaceT;
 
@@ -335,7 +378,7 @@ static unsigned read_keyboard_race(PadState* p)
     if (keyr(VK_UP) || keyr(VK_NUMPAD8))   p->gas = 255;
     if (keyr(VK_DOWN) || keyr(VK_NUMPAD2)) p->brake = 255;
     unsigned cab = 0;
-    if (keyr(VK_RETURN)) cab |= 1u << 4;
+    if (keyr('R')) cab |= 1u << 4;                     // car reset (START); Enter stays the pause menu's key
     if (keyr('M')) cab |= 1u << 8;
     if (keyr('B')) cab |= 1u << 9;
     if (keyr('H')) cab |= 1u << 10;
@@ -571,6 +614,8 @@ void input_attach(const char* settingsIni)
     load_calibration();
     for (int a = 0; a < 3; ++a) reset_sweep(a);
     if (g_padOn) pad_start(g_isShell);
+    void rumble_attach(const char* ini);            // GtRumble.cpp
+    if (g_padOn && !g_isShell) rumble_attach(settingsIni);
     if (g_isShell) {
         void* patch_import(const char* dll, const char* name, void* hook);   // GtInputShim.cpp
         g_getKeyState = (GetKeyState_t)patch_import("user32.dll", "GetKeyState", (void*)get_key_state_hook);
@@ -626,6 +671,8 @@ extern "C" __declspec(dllexport) int __cdecl GVRInputRawInit(HWND hwnd, BYTE* bu
     return 0;
 }
 
+void rumble_frame(const BYTE* buf);                  // GtRumble.cpp: the race's wheel force -> pad rumble
+
 extern "C" __declspec(dllexport) int __cdecl GVRInputRawUpdate(BYTE* buf)
 {
     if (!g_padMode) { Update_t f = (Update_t)oem("GVRInputRawUpdate"); return f ? f(buf) : 1; }
@@ -638,6 +685,7 @@ extern "C" __declspec(dllexport) int __cdecl GVRInputRawUpdate(BYTE* buf)
         *(LARGE_INTEGER*)(buf + 0x20) = *(LARGE_INTEGER*)(buf + 0x18);
         QueryPerformanceCounter((LARGE_INTEGER*)(buf + 0x18));
     }
+    if (!g_isShell) rumble_frame(buf);
     PadState p;
     pad_now(&p);                      // unplugged: neutral values until it is back
     unsigned kb = (g_isShell ? read_keyboard(&p) : read_keyboard_race(&p)) | run_script(&p);
@@ -652,7 +700,7 @@ extern "C" __declspec(dllexport) int __cdecl GVRInputRawUpdate(BYTE* buf)
         prevStart = start;
         if (v != 0x7FFF && (p.steer > -20 && p.steer < 20)) p.steer = v;   // a deflected stick / wheel wins
     }
-    if (!g_isShell) { kb |= hshifter(p.btn); pause_keys(p.btn); }   // race: H-shifter, pad -> pause menu keys
+    if (!g_isShell) { kb |= hshifter(p.btn); start_pause_thread(); }   // race: H-shifter; pad -> pause menu keys on a timer
     overlay(buf, p, kb);
     return 0;
 }
@@ -663,6 +711,8 @@ extern "C" __declspec(dllexport) void __cdecl GVRInputRawCleanup(void)
     g_oemInit = false;
 }
 
+bool wheel_present(void); bool wheel_steers(void);   // GtWheel.cpp
+
 extern "C" __declspec(dllexport) int __cdecl GVRInputRawGetUncalibratedAxis(short axis)
 {
     if (g_padMode) {
@@ -671,6 +721,15 @@ extern "C" __declspec(dllexport) int __cdecl GVRInputRawGetUncalibratedAxis(shor
         if (!pad_now(&p)) {
             static bool logged;
             if (!logged) { logged = true; shim_log("input: no pad - calibration reported done (keyboard only)"); }
+            return 0;
+        }
+        // A pad's sticks and triggers have a fixed, known range: nothing to calibrate. The screen stays
+        // for a wheel and pedals (their travel differs per model). A player was stuck there with an
+        // Xbox pad (2026-12-30 feedback).
+        bool wheelAxis = axis == 0 ? wheel_steers() : wheel_present();
+        if (!wheelAxis) {
+            static bool logged;
+            if (!logged) { logged = true; shim_log("input: pad only - calibration reported done (a pad needs none)"); }
             return 0;
         }
         return axis >= 0 && axis < 3 ? g_uncal[axis] : 0;

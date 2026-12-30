@@ -49,6 +49,9 @@ struct XINPUT_GAMEPAD_ { WORD wButtons; BYTE bLeftTrigger, bRightTrigger;
 struct XINPUT_STATE_   { DWORD dwPacketNumber; XINPUT_GAMEPAD_ Gamepad; };
 typedef DWORD (WINAPI *PFN_XInputGetState)(DWORD, XINPUT_STATE_*);
 static PFN_XInputGetState pXInputGetState = NULL;
+struct XINPUT_VIBRATION_ { WORD wLeftMotorSpeed, wRightMotorSpeed; };      // left = strong, right = light
+typedef DWORD (WINAPI *PFN_XInputSetState)(DWORD, XINPUT_VIBRATION_*);
+static PFN_XInputSetState pXInputSetState = NULL;
 // The connected XInput user index, found by the discovery thread. XInputGetState on an
 // EMPTY slot re-enumerates devices on every call (a 100%-CPU trap), so the
 // game threads only ever ask a slot that is known to be connected.
@@ -61,7 +64,10 @@ static void load_xinput(void)
         HMODULE h = LoadLibraryA(names[i]);
         if (!h) continue;
         pXInputGetState = (PFN_XInputGetState)GetProcAddress(h, "XInputGetState");
-        if (pXInputGetState) { shim_log("pad: XInput via %s", names[i]); return; }
+        if (pXInputGetState) {
+            pXInputSetState = (PFN_XInputSetState)GetProcAddress(h, "XInputSetState");
+            shim_log("pad: XInput via %s", names[i]); return;
+        }
     }
     shim_log("pad: XInput not available");
 }
@@ -79,6 +85,12 @@ static bool       g_readPending = false;
 // Bluetooth much larger (547 seen). A short buffer makes the Bluetooth read fail.
 static BYTE       g_rpt[1024];
 static DWORD      g_rptLen = 78;
+// For rumble (pad_rumble): the open pad's device path and output report size; the rumble thread
+// writes through its own handle, so it never waits on the game threads' lock.
+static char       g_hidPath[512];
+static DWORD      g_hidOut = 0;
+static bool       g_hidUsb = true;
+static volatile LONG g_hidGen = 0;          // +1 each time a pad is opened
 static int        g_hidSteer = 0, g_hidGas = 0, g_hidBrake = 0, g_hidRx = 0, g_hidRy = 0;
 static unsigned   g_hidBtn = 0;
 
@@ -145,6 +157,7 @@ static void open_hid(void)
     HDEVINFO di = SetupDiGetClassDevsA(&hidGuid, NULL, NULL, DIGCF_PRESENT | DIGCF_DEVICEINTERFACE);
     if (di == INVALID_HANDLE_VALUE) return;
     HANDLE found = INVALID_HANDLE_VALUE, fallback = INVALID_HANDLE_VALUE;
+    char foundPath[512] = "", fallbackPath[512] = "";
     DWORD foundLen = 78, fallbackLen = 78, foundOut = 0, fallbackOut = 0;
     int foundKind = HID_NONE, fallbackKind = HID_NONE;
     bool foundUsb = false, fallbackUsb = false;
@@ -190,10 +203,12 @@ static void open_hid(void)
                     bool usb = strstr(det->DevicePath, "00001124") == NULL;
                     if (page == 0x01 && (usage == 0x05 || usage == 0x04)) {
                         found = h; foundLen = len; foundOut = outLen; foundKind = kind; foundUsb = usb;
+                        lstrcpynA(foundPath, det->DevicePath, sizeof foundPath);
                         h = INVALID_HANDLE_VALUE;
                         shim_log("pad: %s VID %04X PID %04X, report %lu bytes", hid_name(kind), at.VendorID, at.ProductID, len);
                     } else if (fallback == INVALID_HANDLE_VALUE) {
                         fallback = h; fallbackLen = len; fallbackOut = outLen; fallbackKind = kind; fallbackUsb = usb;
+                        lstrcpynA(fallbackPath, det->DevicePath, sizeof fallbackPath);
                         h = INVALID_HANDLE_VALUE;
                     }
                 }
@@ -206,6 +221,7 @@ static void open_hid(void)
 
     if (found == INVALID_HANDLE_VALUE && fallback != INVALID_HANDLE_VALUE) {
         found = fallback; foundLen = fallbackLen; foundOut = fallbackOut; foundKind = fallbackKind; foundUsb = fallbackUsb;
+        lstrcpynA(foundPath, fallbackPath, sizeof foundPath);
         fallback = INVALID_HANDLE_VALUE;
         shim_log("pad: %s HID interface without gamepad usage - using it as a fallback", hid_name(foundKind));
     }
@@ -223,6 +239,8 @@ static void open_hid(void)
 
     EnterCriticalSection(&g_cs);
     g_hid = found; g_hidKind = foundKind; g_rptLen = foundLen; g_readPending = false;
+    lstrcpynA(g_hidPath, foundPath, sizeof g_hidPath); g_hidOut = foundOut; g_hidUsb = foundUsb;
+    InterlockedIncrement(&g_hidGen);
     memset(&g_ov, 0, sizeof g_ov); g_ov.hEvent = g_ev;
     g_hidSteer = 0; g_hidGas = 0; g_hidBrake = 0; g_hidRx = 0; g_hidRy = 0; g_hidBtn = 0;
     LeaveCriticalSection(&g_cs);
@@ -502,4 +520,57 @@ bool pad_process_has_focus(void)
 void pad_wait_first_scan(DWORD maxMs)
 {
     for (DWORD t = 0; !g_firstPass && t < maxMs; t += 20) Sleep(20);
+}
+
+// ------------------------------------------------------------------ rumble
+// strong = the heavy (left) motor, light = the small (right) motor, 0..255. Called from one thread
+// only (GtRumble.cpp). Xbox: XInputSetState. PS4 pad: output report 0x05 (USB) or 0x11 with a
+// CRC (Bluetooth), rumble flag only, so the light bar keeps its colour. The Switch Pro pad has no
+// rumble here (its encoding is a separate job).
+static DWORD crc32_ds4(const BYTE* p, size_t n)
+{
+    DWORD c = 0xFFFFFFFF;
+    for (size_t i = 0; i < n; ++i) {
+        c ^= p[i];
+        for (int k = 0; k < 8; ++k) c = (c >> 1) ^ (0xEDB88320u & (0u - (c & 1)));
+    }
+    return ~c;
+}
+static HANDLE g_rumbleHid = INVALID_HANDLE_VALUE;
+static LONG   g_rumbleGen = -1;
+bool pad_rumble(int strong, int light)
+{
+    if (strong < 0) strong = 0; if (strong > 255) strong = 255;
+    if (light < 0) light = 0;   if (light > 255) light = 255;
+    LONG slot = g_xiSlot;
+    if (slot >= 0 && pXInputSetState) {
+        XINPUT_VIBRATION_ v = { (WORD)(strong * 257), (WORD)(light * 257) };
+        return pXInputSetState((DWORD)slot, &v) == ERROR_SUCCESS;
+    }
+    if (g_hid == INVALID_HANDLE_VALUE || g_hidKind != HID_DS4) return false;
+    if (g_rumbleGen != g_hidGen) {                          // a (new) PS4 pad: open our own write handle
+        if (g_rumbleHid != INVALID_HANDLE_VALUE) CloseHandle(g_rumbleHid);
+        g_rumbleGen = g_hidGen;
+        g_rumbleHid = CreateFileA(g_hidPath, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+        shim_log("pad: rumble on the PlayStation controller (%s, %s)", g_hidUsb ? "USB" : "Bluetooth",
+                 g_rumbleHid != INVALID_HANDLE_VALUE ? "ready" : "no write access");
+    }
+    if (g_rumbleHid == INVALID_HANDLE_VALUE) return false;
+    BYTE buf[600] = { 0 };
+    DWORD len;
+    if (g_hidUsb) {
+        buf[0] = 0x05; buf[1] = 0x01; buf[4] = (BYTE)light; buf[5] = (BYTE)strong;
+        len = g_hidOut >= 32 && g_hidOut <= sizeof buf ? g_hidOut : 32;
+    } else {
+        buf[0] = 0x11; buf[1] = 0xC0; buf[3] = 0x01; buf[6] = (BYTE)light; buf[7] = (BYTE)strong;
+        BYTE tmp[75]; tmp[0] = 0xA2; memcpy(tmp + 1, buf, 74);
+        DWORD c = crc32_ds4(tmp, 75); memcpy(buf + 74, &c, 4);
+        len = g_hidOut >= 78 && g_hidOut <= sizeof buf ? g_hidOut : 78;
+    }
+    DWORD wr = 0;
+    if (WriteFile(g_rumbleHid, buf, len, &wr, NULL)) return true;
+    if (HidD_SetOutputReport(g_rumbleHid, buf, g_hidUsb ? 32 : 78)) return true;
+    static int fails;
+    if (fails++ < 3) shim_log("pad: rumble write to the PlayStation controller failed (%lu, %lu bytes)", GetLastError(), len);
+    return false;
 }

@@ -19,8 +19,14 @@ The screens say "Turn wheel to choose" and "Press gas to select".
 With the D-pad or the arrows, each press moves one item and the choice stays where it is. Hold to
 scroll further (the car ring keeps turning while held).
 
-The first start shows the arcade's wheel and pedal calibration screen: turn the wheel (or stick)
-fully both ways and press both pedals (or triggers) fully once. It does not come back.
+With a wheel, the first start shows the arcade's calibration screen: turn the wheel fully both ways
+and press both pedals fully once. It does not come back. A pad or the keyboard skips this screen.
+
+## Operator menu
+
+The arcade's settings menu, with free play and prices among others. Press O on the
+keyboard in the menus. The screen shows which button does what. The horn, music, view and look
+back buttons work there, on the pad too.
 
 ## Race
 
@@ -34,9 +40,12 @@ fully both ways and press both pedals (or triggers) fully once. It does not come
 | Horn | Circle / B | Circle button | H |
 | E-brake | Cross / A | Cross button | Space |
 | Music | D-pad right | D-pad right | M |
-| Start | Options / Start | Start button | Enter |
+| Car reset (back on the road after a crash) | Share / Back | a button set with `[Wheel] ButtonN = share` | R |
+| Pause menu | Options / Start | Start button | Esc |
 
 The keyboard works next to a pad or wheel.
+
+Xbox and PS4 pads can vibrate in the race, on crashes and on rough ground. It is off by default. In `nfsgt_settings.ini`, section `[Controller]`, `Rumble = 100` turns it on (in percent, 200 = double). `RumbleCrash` and `RumbleRoad` set each kind in percent, and `RumbleFade` sets how long a crash shake lasts in milliseconds.
 
 An H-shifter gives the gear held: moving from 2nd to 4th shifts up twice. Gears 5 and 6 count as 4th.
 
@@ -48,7 +57,7 @@ The arcade has no exit, so these end the whole game (race and menus) and return 
 |---|---|
 | Hold Share + Options (Xbox: Back + Start) for 2 seconds | Alt+F4, or hold Q for 1 second |
 
-In the race, Esc (pad: Options) opens the pause menu. "Back to Menu" ends the race and returns to the
+In the race, Esc (pad: Options / Start) opens the pause menu. D-pad up / down moves, Cross / A picks. "Back to Menu" ends the race and returns to the
 menus. "Try Again" starts the same race again.
 
 ## Settings (nfsgt_settings.ini)

@@ -31,3 +31,5 @@ unsigned pad_hat_bits(int hat);
 bool shim_settings_path(char* out, size_t n);
 // True while a window of this process is the foreground window.
 bool pad_process_has_focus(void);
+// Rumble on the connected pad: strong = heavy motor, light = small motor, 0..255 (one thread only).
+bool pad_rumble(int strong, int light);

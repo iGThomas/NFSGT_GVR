@@ -454,6 +454,12 @@ static void preload_dll(const PROCESS_INFORMATION& pi, const std::string& dll)
     else logf("preloading %s", dll.c_str());
 }
 
+#include "OnlineAsk.h"
+static int ask_box(const char* text, const char* title)
+{
+    return MessageBoxA(NULL, text, title, MB_YESNO | MB_ICONQUESTION | MB_SETFOREGROUND | MB_TOPMOST);
+}
+
 int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR cmd, int)
 {
     GetModuleFileNameA(NULL, g_root, MAX_PATH);
@@ -482,6 +488,10 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR cmd, int)
     snapshot_taskbar();
     // apply_gpu_preference(root, ini);   // off: Windows ignores it for Direct3D 8 (test 2026-11-15). Could help with a Direct3D 9 layer
     bool race = cmd && _strnicmp(cmd, "race", 4) == 0;
+    if (!race) {                                     // first start: online multiplayer yes / no (once)
+        int asked = online_first_start_question(ini.c_str(), ask_box);
+        if (asked) logf("first start: online multiplayer question answered %s", asked == 1 ? "Yes (Mode = online)" : "No (Mode = off)");
+    }
     std::string dir = race ? root + "\\Games\\HP2\\NFSHP2" : root + "\\GvrRoot\\NFS";
     std::string exe = dir + (race ? "\\NFSHP2.exe" : "\\UniverShell2.exe");
     std::string shim = dir + "\\GVRInputRaw.dll";

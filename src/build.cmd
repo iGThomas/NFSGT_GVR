@@ -13,7 +13,7 @@ cd /d "%~dp0"
 if not exist build mkdir build
 
 cl /nologo /LD /MT /EHsc /O2 /W3 /Fo:build\ /Fd:build\ ^
-   GtInputShim\GtInputShim.cpp GtInputShim\GtPad.cpp GtInputShim\GtInput.cpp GtInputShim\GtGuard.cpp GtInputShim\GtVideo.cpp GtInputShim\GtDiag.cpp GtInputShim\GtWheel.cpp GtInputShim\GtNet.cpp GtInputShim\GtSound.cpp GtInputShim\GtLobby.cpp GtInputShim\GtOnline.cpp GvrPrivReg\GvrPrivReg.cpp /IGvrPrivReg ^
+   GtInputShim\GtInputShim.cpp GtInputShim\GtPad.cpp GtInputShim\GtInput.cpp GtInputShim\GtGuard.cpp GtInputShim\GtVideo.cpp GtInputShim\GtDiag.cpp GtInputShim\GtWheel.cpp GtInputShim\GtNet.cpp GtInputShim\GtSound.cpp GtInputShim\GtLobby.cpp GtInputShim\GtOnline.cpp GtInputShim\GtOverlay.cpp GtInputShim\GtRumble.cpp GvrPrivReg\GvrPrivReg.cpp /IGvrPrivReg ^
    /link /OUT:build\GVRInputRaw.dll /IMPLIB:build\GtInputShim.lib ^
    user32.lib gdi32.lib advapi32.lib hid.lib setupapi.lib vfw32.lib dinput8.lib dxguid.lib ws2_32.lib iphlpapi.lib
 if errorlevel 1 ( echo BUILD FAILED: GVRInputRaw.dll & exit /b 1 )
