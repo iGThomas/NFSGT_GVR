@@ -4,6 +4,15 @@ Play the 2004 GlobalVR arcade game NFS GT on a normal Windows PC.
 
 You get the real arcade menus, from the attract screen to the race and back. Xbox, PlayStation and Switch pads work, and so do most PC wheels. Your PC stays a normal PC: no shell replacement, no autostart, no reboot.
 
+<p align="center">
+  <img src="docs/images/race.jpg" alt="A race at 1920x1080 on a wide screen" width="56%">
+  <img src="docs/images/menu.jpg" alt="The car colour menu" width="42%">
+</p>
+
+<p align="center">
+  <a href="https://discord.gg/h7tBkSMbeB"><img src="https://img.shields.io/badge/Discord-join%20the%20community-5865F2?style=for-the-badge&logo=discord&logoColor=white" alt="Join the Discord community"></a>
+</p>
+
 ## What you need
 
 - Windows 10 or 11
