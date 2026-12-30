@@ -10,6 +10,8 @@ You get the real arcade menus, from the attract screen to the race and back. Xbo
 - About 2 GB of free space
 - Both NFS GT game discs, version 1.1.0 REV C: as discs, ISO files or copied folders. ISO files with 2448-byte sectors work too.
 
+The two disc images are on the Internet Archive: [Game Install Disks, Need for Speed GT](https://archive.org/details/nfsgt-game-disks) (part number 050-0031-00 REV C).
+
 Other disc versions are not supported. The installer checks the discs before it installs anything.
 
 ## Install

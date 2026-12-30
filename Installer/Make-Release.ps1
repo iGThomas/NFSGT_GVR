@@ -40,6 +40,7 @@ $readme = @(
     "",
     "Installs the 2004 GlobalVR arcade game NFS GT as a normal Windows game, from your own two discs.",
     "Discs in a drive, copied disc folders and ISO files all work. ISO files with 2448-byte sectors work too.",
+    "The disc images are on the Internet Archive: https://archive.org/details/nfsgt-game-disks",
     "",
     "Install, update or repair:",
     "1. Put the two ISO files next to Setup.exe, or insert disc 1.",
