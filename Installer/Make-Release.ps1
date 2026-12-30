@@ -64,4 +64,7 @@ try {
 } finally { $a.Dispose() }
 
 & "$kit\Make-GvrSetup.ps1" -Package $out -Out (Join-Path $dist "$name-Setup.exe") -Title "NFS GT setup" -TempName "NFSGT_GVR_Setup" -Script "Install-NFSGT.ps1"
+# the zip too: both downloads pass Defender before they are published (the Setup.exe is checked above)
+& "$kit\Test-Defender.ps1" -Path $zip
+if ($LASTEXITCODE -eq 1) { throw "Defender flags $zip - do not publish it" }
 Get-ChildItem -LiteralPath $dist -Filter "$name*" | Select-Object Name, Length | Format-Table -AutoSize

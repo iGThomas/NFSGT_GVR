@@ -5,6 +5,9 @@
                       -Script Install-NFSGT.ps1 [-Admin] [-IconFrom <exe with the game's icon> | -IconFile <.ico>]
 
   Every file of -Package goes into the zip (entry names with "/", which 7-Zip and Linux need too).
+  STORED, not compressed: Windows Defender's machine-learning check flagged the compressed NFS GT 0.1.1
+  Setup.exe as Trojan:Win32/Wacatac.H!ml and passed the same package stored (2026-12-30, MpCmdRun
+  A/B on one PC). It costs about 0.4 MB.
   The stub is src\build\GvrSetup.exe (run src\build.cmd once). Layout of the result:
     [stub with the game's icon][zip][settings: 1024 UTF-16 characters][zip offset: 8 bytes]["GVRSFX01"]
   -Admin: the setup asks for administrator rights before it unpacks (a title that installs fonts,
@@ -110,7 +113,7 @@ try {
     try {
         foreach ($f in Get-ChildItem -LiteralPath $Package -Recurse -File -Force) {
             $rel = $f.FullName.Substring($Package.Length + 1).Replace('\', '/')
-            [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($a, $f.FullName, $rel, 'Optimal'); $count++
+            [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($a, $f.FullName, $rel, 'NoCompression'); $count++
         }
     } finally { $a.Dispose() }
 
@@ -130,3 +133,7 @@ try {
     Move-Item -LiteralPath $exe -Destination $Out -Force
     Write-Host ("{0}: {1} files, {2:N1} MB" -f $Out, $count, ((Get-Item -LiteralPath $Out).Length / 1MB))
 } finally { Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue }
+
+# Defender check before anything is published (Test-Defender.ps1). A flagged Setup.exe stops the release.
+& (Join-Path $PSScriptRoot "Test-Defender.ps1") -Path $Out
+if ($LASTEXITCODE -eq 1) { throw "Defender flags $Out - do not publish it" }
